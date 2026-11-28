@@ -76,6 +76,8 @@ public class SabrProcessor {
     private final Map<Integer, SabrContextUpdate> sabrContextUpdates;
     private final Set<Integer> sabrContextsToSend;
     private final Map<Integer, MediaHeader> initializedFormats;
+    private final Map<Integer, long[]> lastLiveSegments = new HashMap<>(); // itag -> {sequence, startMs}
+    private final Map<Integer, Long> measuredLiveSegmentDurationsMs = new HashMap<>();
     private final FormatSelector emptySelector;
     private SabrStreamError unthrownError;
 
@@ -324,7 +326,10 @@ public class SabrProcessor {
             // (start = number * target + offset), so use it as is. Aim the next request
             // just inside the next segment: the exact boundary still belongs to the previous one and the server would resend it forever.
             if (isLive()) {
-                long targetMs = getLiveSegmentTargetDurationSec() * 1_000L;
+                // FIX: the target duration defaults to 5 s, but many streams use 2 s segments. Aiming 5.1 s ahead then
+                // lands in the segment after next: every other segment is skipped (picture jumps 2 s every 2 s).
+                // Use the real segment duration (time_range or measured from the sequence numbers) when known.
+                long targetMs = getLiveSegmentDurationMs(segment);
                 long toNextSegmentMs = targetMs + getLiveSegmentTargetDurationToleranceMs();
 
                 mediaHeader = mediaHeader.toBuilder()
@@ -843,6 +848,34 @@ public class SabrProcessor {
     public void setFormatSelector(FormatSelector formatSelector) {
         this.formatSelector = formatSelector;
         initializeFormatSelector();
+    }
+
+    /**
+     * Real duration of a live segment: from the header's time_range if present, otherwise measured between two
+     * received segments of the same format, otherwise the target duration.
+     */
+    private long getLiveSegmentDurationMs(Segment segment) {
+        long targetMs = getLiveSegmentTargetDurationSec() * 1_000L;
+        int iTag = segment.mediaHeader.getItag();
+
+        long[] last = lastLiveSegments.get(iTag);
+        if (last != null && segment.sequenceNumber > last[0] && segment.startMs > last[1]) {
+            long measuredMs = (segment.startMs - last[1]) / (segment.sequenceNumber - last[0]);
+            if (measuredMs >= 500 && measuredMs <= targetMs * 2) {
+                Long previousMs = measuredLiveSegmentDurationsMs.put(iTag, measuredMs);
+                if (previousMs == null || Math.abs(previousMs - measuredMs) > 50) {
+                    Log.d(TAG, "itag: %s measured live segment duration %sms (target %sms)", iTag, measuredMs, targetMs);
+                }
+            }
+        }
+        lastLiveSegments.put(iTag, new long[] {segment.sequenceNumber, segment.startMs});
+
+        if (!segment.durationEstimated && segment.durationMs > 0) {
+            return segment.durationMs;
+        }
+
+        Long measuredMs = measuredLiveSegmentDurationsMs.get(iTag);
+        return measuredMs != null ? measuredMs : targetMs;
     }
 
     public @NonNull Map<Integer, MediaHeader> getInitializedFormats() {
