@@ -10,7 +10,8 @@ import java.util.List;
 
 /**
  * Selects the host of a signed SABR URL: the one given, then the fallback host the YouTube app switches to
- * (see GoogleVideoHosts#toFallbackUrl). Never the redirector: SABR requests are POSTs, which a redirect turns into GETs.
+ * (see GoogleVideoHosts#toFallbackUrl). The fallback host first when the given one's network just sent the last streams to the
+ * fallback's (see preferRedirectEnd). Never the redirector: SABR requests are POSTs, which a redirect turns into GETs.
  */
 public final class SabrCdnSelector {
     /**
@@ -39,6 +40,7 @@ public final class SabrCdnSelector {
         }
 
         moveDeprioritizedNetworksLast();
+        preferRedirectEnd();
         skipFailedNetworks();
     }
 
@@ -76,7 +78,7 @@ public final class SabrCdnSelector {
         List<String> deprioritized = new ArrayList<>();
 
         for (String url : candidateUrls) {
-            if (isDeprioritized(extractNetwork(GoogleVideoHosts.getHost(url)))) {
+            if (isDeprioritized(GoogleVideoHosts.getNetwork(GoogleVideoHosts.getHost(url)))) {
                 deprioritized.add(url);
             }
         }
@@ -105,20 +107,31 @@ public final class SabrCdnSelector {
         return false;
     }
 
-    /** sn-4gxb5u-qo3l of rr1---sn-4gxb5u-qo3l.googlevideo.com */
-    private static @Nullable String extractNetwork(@Nullable String host) {
-        if (host == null) {
-            return null;
+    /**
+     * The first host's network sent the last streams elsewhere (a SABR redirect, see GoogleVideoHosts#markNetworkRedirected), and where
+     * they ended up is this URL's other host's network: that host is asked first, and the first one is what it falls back to.
+     * WE0VWJ64: 35 of 72 starts had each init request answered with a redirect, one to three in a row, a median 0.77 s more a start,
+     * and the next video asked the network that had just redirected again ("network redirected 2 s ago"). Only a host the signed URL
+     * names can be asked ahead of a redirect: where the streams ended up on another network, nothing changes.
+     */
+    private void preferRedirectEnd() {
+        if (candidateUrls.size() != 2) {
+            return;
         }
 
-        int networkStart = host.indexOf("---");
-        int networkEnd = host.indexOf('.');
+        String firstUrl = candidateUrls.get(0);
+        String otherUrl = candidateUrls.get(1);
+        GoogleVideoHosts.Redirected redirected = GoogleVideoHosts.getRedirectEnd(firstUrl);
 
-        if (networkStart < 0 || networkEnd <= networkStart + 3) {
-            return null;
+        if (redirected == null || !redirected.network.equals(GoogleVideoHosts.getNetwork(GoogleVideoHosts.getHost(otherUrl)))
+                || GoogleVideoHosts.isNetworkFailed(otherUrl) || isDeprioritized(redirected.network)) {
+            return;
         }
 
-        return host.substring(networkStart + 3, networkEnd).toLowerCase();
+        candidateUrls.set(0, otherUrl);
+        candidateUrls.set(1, firstUrl);
+        // Told with the stream's first request (e.g. the app's record of a video start)
+        GoogleVideoHosts.onRedirectFollowed(otherUrl, redirected);
     }
 
     public synchronized @Nullable String getCurrentUrl() {

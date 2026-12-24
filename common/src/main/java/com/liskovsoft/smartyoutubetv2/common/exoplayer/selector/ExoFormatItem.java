@@ -94,7 +94,7 @@ public class ExoFormatItem implements FormatItem {
                 formatItem.mId = format.id.hashCode();
                 formatItem.mFormatId = format.id;
                 formatItem.mIsDrc = format.isDrc;
-                formatItem.mIsVb = TrackSelectorUtil.isVb(format);
+                formatItem.mIsVb = format.isVb;
             }
         } else {
             formatItem.mIsDefault = true; // fake auto track
@@ -137,7 +137,7 @@ public class ExoFormatItem implements FormatItem {
                 language = format.language;
                 bitrate = format.bitrate;
                 isDrc = format.isDrc;
-                isVb = TrackSelectorUtil.isVb(format);
+                isVb = format.isVb;
             }
         }
 
@@ -211,10 +211,7 @@ public class ExoFormatItem implements FormatItem {
             case TYPE_AUDIO:
                 mediaTrack.format = Format.createAudioSampleFormat(
                         id, null, codecs, bitrate, -1,0, 0,
-                        null, null, 0, language, isDrc);
-                if (isVb) {
-                    mediaTrack.format = TrackSelectorUtil.markVb(mediaTrack.format);
-                }
+                        null, null, 0, language, isDrc, isVb);
                 break;
             case TYPE_SUBTITLE:
                 mediaTrack.format = Format.createTextSampleFormat(
@@ -236,10 +233,8 @@ public class ExoFormatItem implements FormatItem {
             split = Helpers.appendArray(split, new String[]{"-1"});
         } else if (split.length == 10) {
             split = Helpers.appendArray(split, new String[]{"false"});
-        }
-
-        if (split.length == 11) {
-            split = Helpers.appendArray(split, new String[]{"false"}); // isVb
+        } else if (split.length == 11) {
+            split = Helpers.appendArray(split, new String[]{"false"});
         }
 
         if (split.length != 12) {
