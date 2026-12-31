@@ -12,6 +12,7 @@ import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.Format;
 import com.google.android.exoplayer2.offline.FilterableManifest;
 import com.google.android.exoplayer2.offline.StreamKey;
+import com.google.android.exoplayer2.source.sabr.GoogleVideoHosts;
 import com.google.android.exoplayer2.source.sabr.parser.SabrStream;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrStreamError;
 import com.google.android.exoplayer2.source.sabr.parser.misc.EnabledTrackTypes;
@@ -126,11 +127,8 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
      * The streams' session: replaced when they're fetched again (see refreshSession, requestSessionRefresh)
      */
     private SabrCdnSelector cdnSelector;
-    /** Failed SabrRedirect targets tolerated before leaving the advertised network that sent them. */
-    private static final int MAX_FAILED_REDIRECTS_PER_NETWORK = 1;
-    private int failedRedirects;
-    @Nullable private String lastFailedRedirectUrl;
     private volatile String videoPlaybackUstreamerConfig;
+    @Nullable private ByteString decodedUstreamerConfig;
     private volatile String poToken;
     private final ClientInfo clientInfo;
     private final Map<Integer, SabrStream> sabrStreams;
@@ -419,42 +417,11 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
      * after another track has already advanced the selector.
      */
     public synchronized boolean maybeUseNextCdn(String failedUrl) {
-        String nextUrl;
-
-        if (cdnSelector.maybeAdvance(failedUrl)) {
-            nextUrl = cdnSelector.getCurrentUrl();
-        } else if (cdnSelector.isUnknownHost(failedUrl) && cdnSelector.getCurrentUrl() != null) {
-            // The server redirected us (SabrRedirect) to a network outside the advertised list and that one stalls.
-            // Go back to the advertised network instead of retrying the stalled one forever.
-            SabrCdnSelector.markFailedUrl(failedUrl);
-
-            if (!failedUrl.equals(lastFailedRedirectUrl)) { // audio and video fail on the same redirect at once
-                lastFailedRedirectUrl = failedUrl;
-                failedRedirects++;
-            }
-
-            // The advertised network keeps redirecting to broken targets: move on to the next one
-            // instead of bouncing between it and the redirect target.
-            if (failedRedirects > MAX_FAILED_REDIRECTS_PER_NETWORK) {
-                String currentUrl = cdnSelector.getCurrentUrl();
-
-                if (!cdnSelector.maybeAdvance(currentUrl)) {
-                    Log.w(TAG, "Redirect target %s failed again, no alternate media network for %s",
-                            host(failedUrl), host(currentUrl));
-                    return false;
-                }
-
-                failedRedirects = 0;
-            }
-
-            nextUrl = cdnSelector.getCurrentUrl();
-            Log.w(TAG, "Redirect target %s failed, back to %s", host(failedUrl), host(nextUrl));
-        } else {
-            Log.w(TAG, "No alternate media network for %s (remaining candidates: %s)",
-                    host(failedUrl), cdnSelector.getRemainingCandidates());
-            return false;
+        if (!cdnSelector.maybeAdvance(failedUrl)) {
+            return !cdnSelector.isCandidate(failedUrl) && maybeLeaveRedirectTarget(failedUrl);
         }
 
+        String nextUrl = cdnSelector.getCurrentUrl();
         Log.w(TAG, "Media network %s failed, switching to %s", host(failedUrl), host(nextUrl));
         com.google.android.exoplayer2.util.LoadingStatus.issue("Switched network " + host(failedUrl) + " → " + host(nextUrl));
 
@@ -471,6 +438,51 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         } catch (IllegalArgumentException | NullPointerException e) {
             return String.valueOf(url);
         }
+    }
+
+    /**
+     * The failed host is one a redirect sent a stream to: the streams still there go on elsewhere (see
+     * SabrCdnSelector#leaveRedirectTarget). None there any more (the other track's failure moved them, or a redirect): asked again where
+     * its stream is now, as a stale failure of the signed URL's host is (see SabrCdnSelector#maybeAdvance).
+     */
+    private boolean maybeLeaveRedirectTarget(String failedUrl) {
+        String failedHost = GoogleVideoHosts.getHost(failedUrl);
+
+        if (failedHost == null) {
+            return false;
+        }
+
+        List<SabrStream> onFailedHost = new ArrayList<>();
+
+        for (SabrStream sabrStream : sabrStreams.values()) {
+            if (failedHost.equalsIgnoreCase(GoogleVideoHosts.getHost(sabrStream.getUrl()))) {
+                onFailedHost.add(sabrStream);
+            }
+        }
+
+        if (onFailedHost.isEmpty()) {
+            return true;
+        }
+
+        String nextUrl = cdnSelector.leaveRedirectTarget(failedUrl);
+
+        if (nextUrl == null) {
+            return false;
+        }
+
+        Log.w(TAG, "The host a redirect sent the stream to failed, going on at %s", GoogleVideoHosts.getHost(nextUrl));
+        boolean isMoved = false;
+
+        for (SabrStream sabrStream : onFailedHost) {
+            if (sabrStream.acceptsUrl(nextUrl)) {
+                sabrStream.setServerAbrStreamingUrl(nextUrl);
+                isMoved = true;
+            }
+        }
+
+        // None could go there (e.g. a live stream's of another broadcast): the load's error goes to the player's policy, as before, not
+        // asked again at once of the same host
+        return isMoved;
     }
 
     public synchronized void setSessionRefresher(@Nullable SessionRefresher refresher) {
@@ -732,9 +744,8 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
      */
     public synchronized void refreshSession(String serverAbrStreamingUrl, String videoPlaybackUstreamerConfig, @Nullable String poToken) {
         cdnSelector = new SabrCdnSelector(serverAbrStreamingUrl);
-        failedRedirects = 0;
-        lastFailedRedirectUrl = null;
         this.videoPlaybackUstreamerConfig = videoPlaybackUstreamerConfig;
+        decodedUstreamerConfig = null;
         this.poToken = poToken;
         String url = cdnSelector.getCurrentUrl();
 
@@ -778,6 +789,13 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         }
 
         return null;
+    }
+
+    private synchronized ByteString getDecodedUstreamerConfig() {
+        if (decodedUstreamerConfig == null) {
+            decodedUstreamerConfig = ByteString.copyFrom(Base64.decode(videoPlaybackUstreamerConfig, Base64.URL_SAFE));
+        }
+        return decodedUstreamerConfig;
     }
 
     public VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit) {
@@ -835,6 +853,11 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                     .setLastManualSelectedResolution(height);
         }
 
+        // Voice boost is opt-in. Tell the server when the user has picked it.
+        if (selectedAudioFormat != null && selectedAudioFormat.isVb) {
+            clientAbrStateBuilder.setEnableVoiceBoost(true);
+        }
+
         if (trackType == C.TRACK_TYPE_AUDIO
                 && selectedAudioFormat != null
                 && selectedAudioFormat.metadata != null) {
@@ -871,11 +894,7 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                 .addAllPreferredSubtitleFormatIds(getFormatSelector(C.TRACK_TYPE_TEXT).formatIds)
                 .addAllSelectedFormatIds(selectedFormats)
                 .addAllBufferedRanges(bufferRanges.first)
-                .setVideoPlaybackUstreamerConfig(
-                        ByteString.copyFrom(
-                                Base64.decode(videoPlaybackUstreamerConfig, Base64.URL_SAFE)
-                        )
-                )
+                .setVideoPlaybackUstreamerConfig(getDecodedUstreamerConfig())
                 .setStreamerContext(createStreamerContext(trackType))
                 .build();
 

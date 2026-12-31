@@ -805,9 +805,18 @@ public class SabrStream {
         }
 
         String fromUrl = this.url;
-        setUrl(sabrRedirect.getRedirectUrl());
+        String redirectUrl = sabrRedirect.getRedirectUrl();
+        // Not onto a network a stall's reload just left for its crawl, when the redirect's URL names another (see
+        // GoogleVideoHosts#markNetworkAvoided)
+        String toUrl = GoogleVideoHosts.avoidRedirect(fromUrl, redirectUrl);
+
+        if (!toUrl.equals(redirectUrl)) {
+            Log.d(TAG, "Redirected to a network left for its crawl: its other host instead");
+        }
+
+        setUrl(toUrl);
         com.google.android.exoplayer2.util.LoadingStatus.phase("Redirect → "
-                + com.google.android.exoplayer2.source.sabr.DefaultSabrChunkSource.shortHost(android.net.Uri.parse(sabrRedirect.getRedirectUrl()).getHost()));
+                + com.google.android.exoplayer2.source.sabr.DefaultSabrChunkSource.shortHost(android.net.Uri.parse(toUrl).getHost()));
         // The next streams whose first network is this one may be started where it sent this one (see SabrCdnSelector)
         GoogleVideoHosts.markNetworkRedirected(fromUrl, this.url);
         RedirectListener own = onRedirected;
@@ -990,7 +999,7 @@ public class SabrStream {
                     throw new UnknownPartError(msg + ", then " + peekHex(part));
                 }
 
-                Log.e(TAG, msg);
+                Log.w(TAG, msg);
                 part.skip(); // an essential part to continue reading
             }
 
