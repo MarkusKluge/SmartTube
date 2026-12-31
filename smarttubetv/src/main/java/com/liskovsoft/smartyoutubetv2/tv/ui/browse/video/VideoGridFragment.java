@@ -43,9 +43,7 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     private int mSelectedItemIndex = -1;
     private Video mSelectedItem;
     private float mVideoGridScale;
-    private int mRestoreSize = -1;
     private final Runnable mRestoreTask = this::restorePosition;
-    private final Runnable mShowLoading = () -> LoadingManager.showLoading(getContext(), true);
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -200,42 +198,19 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         selectItem(mSelectedItem);
 
         if ((mSelectedItemIndex == -1 && mSelectedItem == null) || mGridAdapter == null || mGridAdapter.size() > RESTORE_MAX_SIZE) {
-            stopRestore();
+            LoadingManager.showLoading(getContext(), false);
             return;
         }
 
         // Item not found? Lookup item in next group.
         if (mMainPresenter.hasPendingActions()) {
             TickleManager.instance().runTask(mRestoreTask, 500);
-        } else if (mGridAdapter.size() == mRestoreSize) {
-            // No new items since the last request. The item doesn't exist anymore (e.g. removed from the playlist).
-            stopRestore();
-            return;
         } else {
-            mRestoreSize = mGridAdapter.size();
             mMainPresenter.onScrollEnd((Video) mGridAdapter.get(mGridAdapter.size() - 1));
-            // The request may finish without an update
-            TickleManager.instance().runTask(mRestoreTask, 500);
         }
 
         // Run after all rx handlers
-        Utils.post(mShowLoading);
-    }
-
-    private void stopRestore() {
-        Utils.removeCallbacks(mRestoreTask, mShowLoading);
-        mSelectedItemIndex = -1;
-        mSelectedItem = null;
-        mRestoreSize = -1;
-        LoadingManager.showLoading(getContext(), false);
-    }
-
-    @Override
-    public void onDestroyView() {
-        // Don't load items into the next section
-        Utils.removeCallbacks(mRestoreTask, mShowLoading);
-
-        super.onDestroyView();
+        Utils.post(() -> LoadingManager.showLoading(getContext(), true));
     }
 
     /**

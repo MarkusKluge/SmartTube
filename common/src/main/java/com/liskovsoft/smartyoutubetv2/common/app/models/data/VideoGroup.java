@@ -13,9 +13,7 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.BlockedChannelData;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.ConcurrentModificationException;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 public class VideoGroup {
     /**
@@ -43,10 +41,6 @@ public class VideoGroup {
     private int mAction = ACTION_APPEND;
     private int mType = -1;
     public boolean isQueue;
-    /**
-     * Videos the user has removed. A page requested before the removal may still contain them.
-     */
-    private Set<String> mRemovedIds;
 
     public static VideoGroup from(BrowseSection section) {
         return from((MediaGroup) null, section);
@@ -418,13 +412,6 @@ public class VideoGroup {
     public void remove(Video video) {
         if (mVideos == null) {
             return;
-        }
-
-        if (video != null && video.videoId != null) {
-            if (mRemovedIds == null) {
-                mRemovedIds = new HashSet<>();
-            }
-            mRemovedIds.add(video.videoId);
         }
 
         try {
