@@ -13,6 +13,7 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.BlockedChannelData;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.ConcurrentModificationException;
+import java.util.HashSet;
 import java.util.List;
 
 public class VideoGroup {
@@ -484,10 +485,6 @@ public class VideoGroup {
 
     private boolean tryAdd(int idx, Video video) {
         if (video == null || video.isEmpty() || isChannelBlocked(video) || isWatchedSuggestion(video)) {
-            return false;
-        }
-
-        if (mRemovedIds != null && mRemovedIds.contains(video.videoId)) {
             return false;
         }
 
