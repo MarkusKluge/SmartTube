@@ -874,7 +874,11 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
                         continueGroup -> {
                             getView().showProgressBar(false);
 
+                            int oldSize = group.getSize();
                             VideoGroup videoGroup = VideoGroup.from(group, continueGroup);
+                            Log.d(TAG, "continueGroup: page items=%s, added=%s, total=%s, next=%s", // LOCAL: diagnostics
+                                    continueGroup.getMediaItems() != null ? continueGroup.getMediaItems().size() : 0, group.getSize() - oldSize,
+                                    group.getSize(), continueGroup.getNextPageKey() != null ? continueGroup.getNextPageKey().hashCode() : null);
                             getView().updateSection(videoGroup);
                             mBrowseProcessor.process(videoGroup);
 
