@@ -9,6 +9,7 @@ import androidx.annotation.Nullable;
 
 import com.liskovsoft.mediaserviceinterfaces.oauth.Account;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.locale.LocaleUtility;
 import com.liskovsoft.sharedutils.mylogger.Log;
@@ -59,6 +60,7 @@ import io.reactivex.disposables.Disposable;
 
 public class BrowsePresenter extends BasePresenter<BrowseView> implements SectionPresenter, VideoGroupPresenter, AccountChangeListener {
     private static final String TAG = BrowsePresenter.class.getSimpleName();
+    private static final long CONTINUE_RETRY_MS = 10_000;
     @SuppressLint("StaticFieldLeak")
     private static BrowsePresenter sInstance;
     private final List<BrowseSection> mSections;
@@ -71,6 +73,11 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     private final AppDataSourceManager mDataSourcePresenter;
     private final BrowseProcessorManager mBrowseProcessor;
     private final List<Disposable> mActions;
+    /**
+     * Continuations requested in the current section -> time when a retry is allowed.<br/>
+     * The key is the next page key or the page itself when there is no such key.
+     */
+    private final Map<Object, Long> mContinuedPages = new HashMap<>();
     private final Runnable mRefreshSection = this::refresh;
     private BrowseSection mCurrentSection;
     private Video mCurrentVideo;
@@ -834,14 +841,34 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             return;
         }
 
+        // The grid of the previous section may ask for more items after the switch.
+        // Its videos would be appended to the current section.
+        if (group.getSection() != null && mCurrentSection != null && group.getSection().getId() != mCurrentSection.getId()) {
+            Log.d(TAG, "continueGroup: skip, not in the current section: " + group.getTitle());
+            return;
+        }
+
+        MediaGroup mediaGroup = group.getMediaGroup();
+
+        if (mediaGroup == null) {
+            return;
+        }
+
+        // Every focused item near the end calls this method. Don't load the same page multiple times.
+        // Also, some playlists (e.g. Watch later) never end: the last page points to the first one again.
+        Object pageKey = mediaGroup.getNextPageKey() != null ? mediaGroup.getNextPageKey() : System.identityHashCode(mediaGroup);
+        Long retryTimeMs = mContinuedPages.get(pageKey);
+        if (retryTimeMs != null && System.currentTimeMillis() < retryTimeMs) {
+            return;
+        }
+        mContinuedPages.put(pageKey, Long.MAX_VALUE);
+
         Log.d(TAG, "continueGroup: start continue group: " + group.getTitle());
 
         // Small amount of items == small load time. Loading bar are useless?
         if (showLoading) {
             getView().showProgressBar(true);
         }
-
-        MediaGroup mediaGroup = group.getMediaGroup();
 
         Observable<MediaGroup> continuation;
 
@@ -858,7 +885,9 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
                         continueGroup -> {
                             getView().showProgressBar(false);
 
+                            int oldSize = group.getSize();
                             VideoGroup videoGroup = VideoGroup.from(group, continueGroup);
+                            logPage(videoGroup, oldSize);
                             getView().updateSection(videoGroup);
                             mBrowseProcessor.process(videoGroup);
 
@@ -866,6 +895,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
                         },
                         error -> {
                             Log.e(TAG, "continueGroup error: %s", error.getMessage());
+                            mContinuedPages.put(pageKey, System.currentTimeMillis() + CONTINUE_RETRY_MS);
                             if (getView() != null) {
                                 getView().showProgressBar(false);
                             }
@@ -878,6 +908,19 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
                 );
 
         mActions.add(continueAction);
+    }
+
+    private void logPage(VideoGroup group, int oldSize) {
+        List<MediaItem> items = group.getMediaGroup().getMediaItems();
+        StringBuilder ids = new StringBuilder();
+        if (items != null) {
+            for (MediaItem item : items) {
+                ids.append(item.getVideoId()).append('/').append(item.getPlaylistId()).append(' ');
+            }
+        }
+        String key = group.getMediaGroup().getNextPageKey();
+        Log.d(TAG, "continueGroup: page items=%s, added=%s, total=%s, key=%s, ids=%s", items != null ? items.size() : 0,
+                group.getSize() - oldSize, group.getSize(), key != null ? key.hashCode() : null, ids);
     }
 
     private void authCheck(boolean check, Runnable callback) {
@@ -921,6 +964,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
     private void disposeActions() {
         RxHelper.disposeActions(mActions);
+        mContinuedPages.clear();
         Utils.removeCallbacks(mRefreshSection);
         mLastUpdateTimeMs = -1;
         mBrowseProcessor.dispose();
