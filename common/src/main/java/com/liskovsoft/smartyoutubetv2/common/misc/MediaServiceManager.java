@@ -467,11 +467,7 @@ public class MediaServiceManager implements OnAccountChange {
                             Observable<Void> editObserve = isAdd ? mItemService.addToPlaylistObserve(watchLater.getPlaylistId(), video.videoId)
                                    : mItemService.removeFromPlaylistObserve(watchLater.getPlaylistId(), video.videoId);
 
-                            PlaylistState.onEdit(video, watchLater.getPlaylistId(), isAdd);
-                            RxHelper.execute(editObserve, error -> {
-                                PlaylistState.onEditFailed(video, watchLater.getPlaylistId());
-                                Log.e(TAG, "Edit playlist error: %s", error.getMessage());
-                            });
+                            RxHelper.execute(editObserve);
                         },
                         error -> {
                             // Fallback to something on error
