@@ -213,7 +213,7 @@ public class TrackSelectorUtil {
     }
 
     public static String buildVbMark(Format format) {
-        return isVb(format) ? "Voice boost" : "";
+        return isVb(format) ? "VB" : "";
     }
 
     public static boolean isDrc(Format format) {

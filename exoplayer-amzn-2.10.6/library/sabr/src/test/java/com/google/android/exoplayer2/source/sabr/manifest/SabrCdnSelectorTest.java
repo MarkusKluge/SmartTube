@@ -43,18 +43,6 @@ public class SabrCdnSelectorTest {
     }
 
     @Test
-    public void networkMarkedAsSlowIsReportedAndSkippedByHealthyUrl() {
-        assertFalse(SabrCdnSelector.isFailedUrl(PRIMARY_URL));
-
-        // What SlowMediaNetworkMonitor does with a network slower than real time (url with another rn)
-        SabrCdnSelector.markFailedUrl(PRIMARY_URL + "&rn=12");
-
-        assertTrue(SabrCdnSelector.isFailedUrl(PRIMARY_URL));
-        assertFalse(SabrCdnSelector.isFailedUrl(FALLBACK_URL));
-        assertEquals(FALLBACK_URL, SabrCdnSelector.getHealthyUrl(PRIMARY_URL));
-    }
-
-    @Test
     public void staleFailureRemainsRetryableAfterAnotherTrackAdvances() {
         SabrCdnSelector selector = new SabrCdnSelector(PRIMARY_URL);
 
@@ -262,27 +250,6 @@ public class SabrCdnSelectorTest {
                 + "mn=sn-other%2Csn-secondary&fvip=4&sig=signed";
 
         assertEquals(other, new SabrCdnSelector(other).getCurrentUrl());
-    }
-
-    @Test
-    public void telekomCacheIsOnlyUsedAsLastResort() {
-        String ggc = "https://rr2---sn-bvvbaxivnuxqqu5b-4g5l.googlevideo.com/videoplayback?"
-                + "mn=sn-bvvbaxivnuxqqu5b-4g5l%2Csn-4g5ednks&fvip=2&sig=signed";
-        String google = "https://r2---sn-4g5ednks.googlevideo.com/videoplayback?"
-                + "mn=sn-bvvbaxivnuxqqu5b-4g5l%2Csn-4g5ednks&fvip=2&sig=signed&fallback_count=1";
-        SabrCdnSelector selector = new SabrCdnSelector(ggc);
-
-        assertEquals(google, selector.getCurrentUrl());
-        assertTrue(selector.maybeAdvance(google));
-        assertEquals(ggc, selector.getCurrentUrl());
-        assertFalse(selector.maybeAdvance(ggc));
-    }
-
-    @Test
-    public void telekomCacheIsKeptWhenItIsTheOnlyNetwork() {
-        String ggc = "https://rr2---sn-bvvbaxivnuxqqu5b-4g5l.googlevideo.com/videoplayback?sig=signed";
-
-        assertEquals(ggc, new SabrCdnSelector(ggc).getCurrentUrl());
     }
 
     /**

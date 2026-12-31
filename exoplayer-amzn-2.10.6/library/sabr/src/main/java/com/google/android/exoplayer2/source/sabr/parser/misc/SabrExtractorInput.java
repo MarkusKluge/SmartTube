@@ -102,20 +102,6 @@ public final class SabrExtractorInput implements ExtractorInput {
         isInitResponseTold = false;
     }
 
-    /**
-     * The extractor is reset in the middle of a response (seek, or an init chunk that stopped after the
-     * track formats). Forget the half-read part, otherwise the next response would continue reading it.
-     */
-    public void abandon() {
-        if (data == null && input == null) {
-            return;
-        }
-
-        data = null;
-        sabrStream.discardPendingParts();
-        dispose();
-    }
-
     public void dispose() {
         if (data != null) {
             if (getAdvance() != data.contentLength) {
@@ -291,13 +277,6 @@ public final class SabrExtractorInput implements ExtractorInput {
             }
 
             if (sabrPart == null) {
-                int backoffMs = sabrStream.getBackoffTimeMs();
-
-                if (backoffMs > 0 && com.google.android.exoplayer2.util.LoadingStatus.isActive()) {
-                    com.google.android.exoplayer2.util.LoadingStatus.issue(String.format(java.util.Locale.US,
-                            "Server backoff %.1f s", backoffMs / 1_000f));
-                }
-
                 if (sabrStream.isInitRequest()) {
                     tellInitResponse("read to its end"); // not cut (see endInitResponseAtSample)
                 }

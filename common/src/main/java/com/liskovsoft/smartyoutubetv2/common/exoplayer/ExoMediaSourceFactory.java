@@ -56,8 +56,6 @@ import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.CdnFailoverDataSource;
-
 import okhttp3.OkHttpClient;
 
 public class ExoMediaSourceFactory {
@@ -66,8 +64,6 @@ public class ExoMediaSourceFactory {
     //private static ExoMediaSourceFactory sInstance;
     private static final int MAX_SEGMENTS_PER_LOAD = 1; // default - 1 (1-5)
     private static final int SABR_READ_TIMEOUT_MS = 4_000;
-    private static final int MEDIA_CONNECT_TIMEOUT_MS = 4_000;
-    private static final int MEDIA_PING_INTERVAL_MS = 5_000;
     private static final String USER_AGENT = DefaultHeaders.APP_USER_AGENT;
     @SuppressLint("StaticFieldLeak")
     private static final DefaultBandwidthMeter BANDWIDTH_METER = new DefaultBandwidthMeter();
@@ -80,7 +76,6 @@ public class ExoMediaSourceFactory {
     private SabrSessionRefresher.Listener mStreamsRefreshListener;
     private DataSource.Factory mMediaDataSourceFactory;
     private DataSource.Factory mSabrMediaDataSourceFactory;
-    private DataSource.Factory mDashMediaDataSourceFactory;
 
     /**
      * At the process start, before any video's formats are fetched: a live stream whose formats have no URLs is asked its head over
@@ -233,8 +228,7 @@ public class ExoMediaSourceFactory {
     private MediaSource buildDashMediaSource(MediaItemFormatInfo formatInfo) {
         // Are you using FrameworkSampleSource or ExtractorSampleSource when you build your player?
         DashMediaSource dashSource = new DashMediaSource.Factory(
-                // Live segments may be long-polled by the server, keep the regular read timeout there
-                formatInfo.isLive() ? getLiveDashChunkSourceFactory() : getDashChunkSourceFactory(),
+                getDashChunkSourceFactory(),
                 null
         )
                 .setLoadErrorHandlingPolicy(new DashDefaultLoadErrorHandlingPolicy())
@@ -314,16 +308,7 @@ public class ExoMediaSourceFactory {
      */
     private HttpDataSource.Factory buildOkHttpDataSourceFactory(DefaultBandwidthMeter bandwidthMeter, int readTimeoutMs) {
         OkHttpClient client = OkHttpManager.instance().getClient();
-        if (readTimeoutMs == SABR_READ_TIMEOUT_MS) {
-            // LOCAL: media requests. A media network IP that doesn't accept the connection hung the reload for the
-            // full 20 s connect timeout (2026-11-25); fail fast so OkHttp tries the next route / the next network.
-            // Pings detect a dead HTTP/2 connection, otherwise every new request queues on it until its timeout.
-            client = client.newBuilder()
-                    .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
-                    .connectTimeout(MEDIA_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                    .pingInterval(MEDIA_PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
-                    .build(); // shares the connection pool
-        } else if (readTimeoutMs != client.readTimeoutMillis()) {
+        if (readTimeoutMs != client.readTimeoutMillis()) {
             client = client.newBuilder().readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).build(); // shares the connection pool
         }
         OkHttpDataSourceFactory dataSourceFactory = new OkHttpDataSourceFactory(client, USER_AGENT,
@@ -411,7 +396,6 @@ public class ExoMediaSourceFactory {
     public void release() {
         mMediaDataSourceFactory = null;
         mSabrMediaDataSourceFactory = null;
-        mDashMediaDataSourceFactory = null;
     }
 
     @NonNull
@@ -425,13 +409,8 @@ public class ExoMediaSourceFactory {
     }
 
     @NonNull
-    private DashChunkSource.Factory getLiveDashChunkSourceFactory() {
-        return new DefaultDashChunkSource.Factory(new CdnFailoverDataSource.Factory(getMediaDataSourceFactory()), MAX_SEGMENTS_PER_LOAD);
-    }
-
-    @NonNull
     private DashChunkSource.Factory getDashChunkSourceFactory() {
-        return new DefaultDashChunkSource.Factory(getDashMediaDataSourceFactory(), MAX_SEGMENTS_PER_LOAD);
+        return new DefaultDashChunkSource.Factory(getMediaDataSourceFactory(), MAX_SEGMENTS_PER_LOAD);
     }
 
     /**
@@ -445,18 +424,6 @@ public class ExoMediaSourceFactory {
         }
 
         return mSabrMediaDataSourceFactory;
-    }
-
-    /**
-     * Regular (non-live) DASH: same short read timeout as SABR plus media network failover.
-     */
-    private DataSource.Factory getDashMediaDataSourceFactory() {
-        if (mDashMediaDataSourceFactory == null) {
-            mDashMediaDataSourceFactory = new CdnFailoverDataSource.Factory(
-                    buildDataSourceFactory(USE_BANDWIDTH_METER, SABR_READ_TIMEOUT_MS));
-        }
-
-        return mDashMediaDataSourceFactory;
     }
 
     private DataSource.Factory getMediaDataSourceFactory() {

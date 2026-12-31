@@ -358,11 +358,6 @@ public class SabrStream {
         noNewSegmentsTracker.reset();
     }
 
-    /** The current response is abandoned mid-way (e.g. init chunk stopped early): drop parts parsed from it. */
-    public void discardPendingParts() {
-        multiResult = null;
-    }
-
     /**
      * Another response is read before the last one was read to its end (a seek cancelled its chunk, see SabrExtractorInput#init): the
      * parts parsed from the last one and not taken yet aren't this one's
@@ -524,14 +519,6 @@ public class SabrStream {
 
     public long getSegmentDurationMs(int iTag) {
         return processor.getSegmentDurationMs(iTag);
-    }
-
-    public long getMsSinceLastPolicy() {
-        return processor.getMsSinceLastPolicy();
-    }
-
-    public long getBackoffRemainingMs() {
-        return processor.getBackoffRemainingMs();
     }
 
     public void setInitRequest(boolean isInitRequest) {
@@ -815,8 +802,7 @@ public class SabrStream {
         }
 
         setUrl(toUrl);
-        com.google.android.exoplayer2.util.LoadingStatus.phase("Redirect → "
-                + com.google.android.exoplayer2.source.sabr.DefaultSabrChunkSource.shortHost(android.net.Uri.parse(toUrl).getHost()));
+        com.google.android.exoplayer2.util.LoadingStatus.phase("Redirect → " + GoogleVideoHosts.getHost(toUrl)); // LOCAL: diagnostics
         // The next streams whose first network is this one may be started where it sent this one (see SabrCdnSelector)
         GoogleVideoHosts.markNetworkRedirected(fromUrl, this.url);
         RedirectListener own = onRedirected;

@@ -422,22 +422,13 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         }
 
         String nextUrl = cdnSelector.getCurrentUrl();
-        Log.w(TAG, "Media network %s failed, switching to %s", host(failedUrl), host(nextUrl));
-        com.google.android.exoplayer2.util.LoadingStatus.issue("Switched network " + host(failedUrl) + " → " + host(nextUrl));
+        com.google.android.exoplayer2.util.LoadingStatus.issue("Switched network " + GoogleVideoHosts.getHost(failedUrl) + " → " + GoogleVideoHosts.getHost(nextUrl)); // LOCAL: diagnostics
 
         for (SabrStream sabrStream : sabrStreams.values()) {
             sabrStream.setServerAbrStreamingUrl(nextUrl);
         }
 
         return true;
-    }
-
-    private static String host(String url) {
-        try {
-            return java.net.URI.create(url).getHost();
-        } catch (IllegalArgumentException | NullPointerException e) {
-            return String.valueOf(url);
-        }
     }
 
     /**
@@ -833,10 +824,8 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                 ? selectedVideoFormat.bitrate : selectedAudioFormat != null ? selectedAudioFormat.bitrate : -1;
 
         FormatId formatId = getFormatSelector(trackType).getSelectedFormatId();
-        // An init request carrying a position (first media chunk of a track) starts there, not at 0:
-        // the response's media goes into the buffer now, so it must be the media the player needs.
-        long startTimeMs = seekTimeUs != C.TIME_UNSET ? seekTimeUs / 1_000
-                : isInit ? 0 : activeStream.getSegmentStartTimeMs(formatId != null ? formatId.getItag() : -1);
+        long startTimeMs = isInit ? 0 : seekTimeUs != C.TIME_UNSET
+                ? seekTimeUs / 1_000 : activeStream.getSegmentStartTimeMs(formatId != null ? formatId.getItag() : -1);
 
         ClientAbrState.Builder clientAbrStateBuilder = ClientAbrState.newBuilder()
                 .setSabrForceMaxNetworkInterruptionDurationMs(0)

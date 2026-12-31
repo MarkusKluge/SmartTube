@@ -19,8 +19,8 @@ import com.google.android.exoplayer2.source.chunk.ChunkExtractorWrapper;
 import com.google.android.exoplayer2.source.chunk.ChunkHolder;
 import com.google.android.exoplayer2.source.chunk.ContainerMediaChunk;
 import com.google.android.exoplayer2.source.chunk.InitializationChunk;
-import com.google.android.exoplayer2.util.LoadingStatus;
 import com.google.android.exoplayer2.source.chunk.MediaChunk;
+import com.google.android.exoplayer2.util.LoadingStatus; // LOCAL: diagnostics
 import com.google.android.exoplayer2.source.chunk.MediaChunkIterator;
 import com.google.android.exoplayer2.source.chunk.SingleSampleMediaChunk;
 import com.google.android.exoplayer2.source.sabr.PlayerEmsgHandler.PlayerTrackEmsgHandler;
@@ -174,9 +174,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     private final Map<String, String> sabrHeaders;
     private int nexChunkIdx = -1;
     private long pendingSeekTimeUs = C.TIME_UNSET;
-    private static final long BACKOFF_MIN_BUFFER_US = 10_000_000;
-    private static final long MAX_BACKOFF_WAIT_MS = 15_000;
-    private static final long LOW_BUFFER_BACKOFF_WAIT_MS = 1_000;
     /**
      * Of a live stream: the next media chunk's request isn't sent before (elapsed realtime), see maybeWaitForLiveSegment
      */
@@ -430,41 +427,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             return;
         }
 
-        // FIX: honour short NextRequestPolicy.backoff_time_ms. Re-requesting right away makes the server
-        // escalate the backoff (2 -> 4 -> 8 s) and finally fail with "sabr.no_video_selected".
-        // Returning without a chunk plus retryDelayMs makes ChunkSampleStream poll again once the wait is over.
-        // Only while the buffer is healthy, though: after a seek the server may still see stale
-        // buffered ranges and ask to back off although the player is starving. With a low buffer
-        // keep a 1 s spacing instead, so requests never hammer and playback never stalls on a wait.
-        // Also with an empty queue (start, seek): upstream no longer sleeps in SabrExtractorInput, so without
-        // this the request after a short backoff would follow at once.
-        if (sabrStream != null) {
-            long remainingMs = sabrStream.getBackoffRemainingMs();
-            long bufferedUs = loadPositionUs - playbackPositionUs;
-            long waitMs = bufferedUs >= BACKOFF_MIN_BUFFER_US
-                    ? Math.min(remainingMs, MAX_BACKOFF_WAIT_MS)
-                    : Math.min(remainingMs, LOW_BUFFER_BACKOFF_WAIT_MS);
-            if (waitMs > 0 && sabrStream.getMsSinceLastPolicy() < waitMs) {
-                logNoChunk("backoff wait " + waitMs + "ms", playbackPositionUs, loadPositionUs, queue);
-                // Nothing else wakes the loader up while no load is in flight; ask the stream to retry.
-                out.retryDelayMs = Math.max(50, waitMs - sabrStream.getMsSinceLastPolicy());
-                return;
-            }
-        }
-
-        // LOCAL: the player-side SlowMediaNetworkMonitor marks a network that delivers slower than real time
-        // (it answers, just too slowly to ever hit a timeout). Move the streams off it before the next request.
-        if (sabrStream != null) {
-            String currentUrl = sabrStream.getUrl();
-            if (currentUrl != null && !currentUrl.equals(lastSlowSkippedUrl)
-                    && com.google.android.exoplayer2.source.sabr.manifest.SabrCdnSelector.isFailedUrl(currentUrl)) {
-                lastSlowSkippedUrl = currentUrl;
-                manifest.maybeUseNextCdn(currentUrl);
-            }
-        }
-
         long bufferedDurationUs = loadPositionUs - playbackPositionUs;
-        lastBufferedDurationUs = queue.isEmpty() ? 0 : bufferedDurationUs;
         long timeToLiveEdgeUs = resolveTimeToLiveEdgeUs(playbackPositionUs);
         long presentationPositionUs =
                 C.msToUs(manifest.availabilityStartTimeMs)
@@ -474,7 +437,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         if (playerTrackEmsgHandler != null
                 && playerTrackEmsgHandler.maybeRefreshManifestBeforeLoadingNextChunk(
                 presentationPositionUs)) {
-            logNoChunk("manifest refresh", playbackPositionUs, loadPositionUs, queue);
             return;
         }
 
@@ -519,13 +481,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             return;
         }
 
-        // FIX: no separate init request. The SABR server answers it with the init segment AND seconds of
-        // media; an InitializationChunk has no sample outputs, so that media was downloaded and thrown away
-        // and the first media request had to wait for the whole response. Instead the first request of a
-        // track is a media chunk: the extractor reads the init segment at its start and the media goes
-        // straight into the buffer.
-        boolean initRequest = false;
-
         if (representationHolder.extractorWrapper != null) {
             Representation selectedRepresentation = representationHolder.representation;
             RangedUri pendingInitializationUri = null;
@@ -538,7 +493,13 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             //    pendingIndexUri = selectedRepresentation.getIndexUri();
             //}
             //if (pendingInitializationUri != null || pendingIndexUri != null) {
-            initRequest = pendingInitializationUri != null;
+            if (pendingInitializationUri != null) {
+                // We have initialization and/or index requests to make.
+                out.chunk = newInitializationChunk(representationHolder, dataSource,
+                        trackSelection.getSelectedFormat(), trackSelection.getSelectionReason(),
+                        trackSelection.getSelectionData(), pendingInitializationUri, pendingIndexUri);
+                return;
+            }
         }
 
         long periodDurationUs = representationHolder.periodDurationUs;
@@ -557,7 +518,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             // DASH does — comparing loadPositionUs directly against periodDurationUs is the
             // SABR equivalent. Without this, getNextChunk() keeps firing "next chunk" requests
             // past the real end of the video forever, and the player never reaches STATE_ENDED.
-            logNoChunk("end of stream (period " + C.usToMs(periodDurationUs) + "ms)", playbackPositionUs, loadPositionUs, queue);
             out.endOfStream = true;
             tellTrackEnd(TrackEndListener.REASON_DURATION, periodDurationUs);
             return;
@@ -654,16 +614,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                     seekTimeUs = pendingSeekTimeUs;
                 }
             }
-
-            // FIX: no segment of this format received yet (e.g. the first response after a resume carried only
-            // a redirect/init). Without a segment time the request would start at 0 and the server would send
-            // media from the beginning while the player waits at the resume position (test 2026-11-11: 20 s stall).
-            FormatId selectedFormatId = formatSelector.getSelectedFormatId();
-            if (seekTimeUs == C.TIME_UNSET && loadPositionUs > 0
-                    && !sabrStream.hasSegmentStartTime(selectedFormatId != null ? selectedFormatId.getItag() : -1)) {
-                Log.w(TAG, "No segment time yet, requesting from the load position " + C.usToMs(loadPositionUs) + "ms");
-                seekTimeUs = loadPositionUs;
-            }
         }
         out.chunk =
                 newMediaChunk(
@@ -676,8 +626,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                         C.INDEX_UNSET, // TODO: does sabr has segment num?
                         //segmentNum,
                         //maxSegmentCount,
-                        seekTimeUs,
-                        initRequest);
+                        seekTimeUs);
     }
 
     @Override
@@ -986,6 +935,9 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             return false;
         }
 
+        if (!cancelable) {
+            return false;
+        }
         if (!(chunk instanceof SingleSampleMediaChunk) && isEndpointConnectionFailure(chunk, e)) {
             if (!ValidatedNetwork.isAvailable()) {
                 // Offline: the failure says nothing about the media network, don't leave it or mark it failed
@@ -993,16 +945,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                 return false;
             }
 
-            boolean switched = manifest.maybeUseNextCdn(chunk.dataSpec.uri.toString());
-
-            // FIX: a stall in the middle of a chunk the player already reads from can't be cancelled.
-            // Still move away from the stalled network: the next requests (and the reload after the
-            // error policy gives up) go to the alternate one instead of the same stalled host.
-            if (!cancelable) {
-                return false;
-            }
-
-            if (switched) {
+            if (manifest.maybeUseNextCdn(chunk.dataSpec.uri.toString())) {
                 Log.w(TAG, "Retrying SABR request on an alternate media network");
                 resetSampleDeduplicator(); // the chunk is discarded with its samples
                 return true;
@@ -1010,9 +953,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
             // All representations use the same SABR endpoint. Do not rapidly
             // blacklist qualities when the endpoint itself is unreachable.
-            return false;
-        }
-        if (!cancelable) {
             return false;
         }
         if (playerTrackEmsgHandler != null
@@ -1309,13 +1249,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     }
 
     private static boolean isEndpointConnectionFailure(Chunk chunk, Exception error) {
-        if (error instanceof InvalidResponseCodeException) {
-            // FIX: a 5xx before any byte means the media network itself is broken (e.g. a SabrRedirect
-            // to redirector.googlevideo.com whose target network doesn't exist answers every request
-            // with 500). 4xx stays a request problem (signature, PoToken) that another network won't fix.
-            return ((InvalidResponseCodeException) error).responseCode >= 500 && chunk.bytesLoaded() == 0;
-        }
-        if (!(error instanceof IOException)) {
+        if (!(error instanceof IOException) || error instanceof InvalidResponseCodeException) {
             return false;
         }
 
@@ -1468,7 +1402,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             nextInitLoadTimeMs = C.TIME_UNSET;
         }
 
-        return new InitializationChunk(guard(chunkDataSource, trackType, trackFormat), dataSpec, trackFormat,
+        return new InitializationChunk(chunkDataSource, dataSpec, trackFormat,
                 trackSelectionReason, trackSelectionData, representationHolder.extractorWrapper);
     }
 
@@ -1481,8 +1415,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             Object trackSelectionData,
             long firstSegmentNum,
             //int maxSegmentCount,
-            long seekTimeUs,
-            boolean initRequest) {
+            long seekTimeUs) {
         Representation representation = representationHolder.representation;
         if (representationHolder.extractorWrapper == null) {
             DataSpec dataSpec = new DataSpec(
@@ -1554,14 +1487,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         }
 
         long endTimeUs = isSabrTimeSet ? startTimeUs + (durationMs * 1_000L) : C.TIME_UNSET;
-        if (!isSabrTimeSet && seekTimeUs != C.TIME_UNSET) {
-            // FIX: no segment known yet (first request of a track, or a seek/resume retry after an empty response).
-            // Unset chunk times make the player derive no next load position and stop requesting this track
-            // (tests 2026-11-11: 20-30 s stalls). Anchor the chunk at the requested position; the buffered
-            // position comes from the samples.
-            startTimeUs = seekTimeUs;
-            endTimeUs = seekTimeUs;
-        }
         long clippedEndTimeUs = C.TIME_UNSET;
         int segmentCount = C.INDEX_UNSET; // TODO: replace with SABR value?
         //long startTimeUs = representationHolder.getSegmentStartTimeUs(firstSegmentNum);
@@ -1596,7 +1521,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                 //segmentUri.resolveUri(baseUrl),
                 DataSpec.HTTP_METHOD_POST,
                 //sabrStream.createVideoPlaybackAbrRequest(trackType, false).toByteArray(),
-                manifest.createVideoPlaybackAbrRequest(trackType, initRequest,
+                manifest.createVideoPlaybackAbrRequest(trackType, false,
                         seekTimeUs != C.TIME_UNSET ? seekTimeUs + presentationTimeOffsetUs : C.TIME_UNSET).toByteArray(),
                 0, 0, C.LENGTH_UNSET,
                 //segmentUri.start,
@@ -1617,18 +1542,14 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         }
 
         long sampleOffsetUs = -presentationTimeOffsetUs;
-        Log.e(TAG, "Load media chunk: track=" + trackType + ", init=" + initRequest + ", times=" + C.usToMs(startTimeUs) + ".." + C.usToMs(endTimeUs) + "ms, rn=" + manifest.getSabrRequestNumber()
-                + ", startTimeMs=" + startTimeMs + ", backoffTimeMs=" + sabrStream.getBackoffTimeMs());
-        // FIX: a media network that trickles (e.g. 1 Mbit/s for a 9 Mbit/s format) never times out,
-        // the buffer just drains. Fail it like a read timeout when it delivers less than half of the bitrate
-        // (the declared bitrate is a peak value), see guard().
-        // Not for live: at the live edge the server holds the response until the next segment exists.
         LoadingStatus.setTrack(trackType, formatLabel(trackFormat));
         if (LoadingStatus.isActive()) {
-            LoadingStatus.phase(trackLabel(trackType) + (initRequest ? " init + data" : " data"));
+            LoadingStatus.phase(trackLabel(trackType) + " data");
         }
+        Log.e(TAG, "Load media chunk: track=" + trackType + ", times=" + C.usToMs(startTimeUs) + ".." + C.usToMs(endTimeUs) + "ms, rn=" + manifest.getSabrRequestNumber()
+                + ", startTimeMs=" + startTimeMs + ", backoffTimeMs=" + sabrStream.getBackoffTimeMs());
         return new ContainerMediaChunk(
-                guard(chunkDataSource, trackType, trackFormat),
+                chunkDataSource,
                 dataSpec,
                 trackFormat,
                 trackSelectionReason,
@@ -1734,47 +1655,6 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         Format selectedFormat = trackSelection.getSelectedFormat();
 
         return new CaptionSelector("selected_caption", false, selectedFormat);
-    }
-
-    /** Counts the bytes for the loading overlay and fails networks that trickle (not for live). */
-    private DataSource guard(DataSource dataSource, int trackType, Format trackFormat) {
-        // Only while the player starves (start, seek, nearly empty buffer). With a healthy buffer the server
-        // paces the response on purpose; failing it then caused a player error and a rebuffer (test 2026-11-11).
-        boolean starving = LoadingStatus.isActive() || lastBufferedDurationUs < GUARD_MAX_BUFFER_US;
-        // LOCAL: half the (peak) bitrate after 3 s, so a slow network fails while the chunk is still cancelable
-        // (the player hasn't read from it yet) and the retry on the next network is seamless. Failing it later,
-        // e.g. after 11 s at a quarter of the bitrate, surfaced as a player error and a full reload (2026-11-18).
-        long minBitsPerSecond = starving && trackFormat.bitrate > 0 && !manifest.dynamic ? trackFormat.bitrate / 2 : 0;
-
-        if (!starving && trackFormat.bitrate > 0 && !manifest.dynamic) {
-            // LOCAL: with a healthy buffer a network may still trickle for the whole chunk (2026-11-25: 2 Mbit/s for
-            // a 38 Mbit/s format, 45 s, buffer drained from 30 s to 0). Give it until the buffer is down to
-            // GUARD_MAX_BUFFER_US, then fail it at a quarter of the bitrate. A healthy but paced response is far faster.
-            long graceMs = Math.max(SLOW_BUFFERED_MIN_GRACE_MS, (lastBufferedDurationUs - GUARD_MAX_BUFFER_US) / 1_000);
-            return new SlowNetworkGuardDataSource(dataSource, trackFormat.bitrate / 4, trackType, graceMs);
-        }
-
-        return new SlowNetworkGuardDataSource(dataSource, minBitsPerSecond, trackType);
-    }
-
-    private static final long SLOW_BUFFERED_MIN_GRACE_MS = 8_000;
-
-    private long lastNoChunkLogMs;
-    private static final long GUARD_MAX_BUFFER_US = 10_000_000;
-    private long lastBufferedDurationUs;
-    @Nullable private String lastSlowSkippedUrl;
-
-    /** DEBUG: why no chunk was returned (at most once per second per track). */
-    private void logNoChunk(String reason, long playbackPositionUs, long loadPositionUs, List<? extends MediaChunk> queue) {
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastNoChunkLogMs < 1_000) {
-            return;
-        }
-        lastNoChunkLogMs = now;
-        MediaChunk last = queue.isEmpty() ? null : queue.get(queue.size() - 1);
-        Log.w(TAG, "No chunk: track=" + trackType + ", " + reason + ", playback=" + C.usToMs(playbackPositionUs)
-                + "ms, load=" + C.usToMs(loadPositionUs) + "ms, queue=" + queue.size()
-                + (last != null ? ", last=" + C.usToMs(last.startTimeUs) + ".." + C.usToMs(last.endTimeUs) + "ms" : ""));
     }
 
     private static String trackLabel(int trackType) {

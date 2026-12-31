@@ -76,7 +76,6 @@ public class ExoPlayerInitializer {
 
         applyPlaybackFixes(player);
         player.addAnalyticsListener(new PlayerMetricsLogger()); // LOCAL: diagnostics, log only
-        player.addAnalyticsListener(new SlowMediaNetworkMonitor()); // LOCAL: leave networks slower than real time
 
         setupAudioFocus(player);
 
@@ -114,8 +113,7 @@ public class ExoPlayerInitializer {
         // Default values
         int minBufferMs = 30_000;
         int maxBufferMs = 30_000;
-        // LOCAL: start after 1.5 s instead of 2.5 s of media (rebuffering keeps the 5 s below)
-        int bufferForPlaybackMs = 1_500;
+        int bufferForPlaybackMs = 2_500;
         int bufferForPlaybackAfterRebufferMs = 5_000;
 
         // The samples from the keyframe before the position are kept: a resume goes back to it inside the buffer, rather than loading
